@@ -11,8 +11,14 @@ function size(bytes) {
   return `${v < 10 && i > 0 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
 }
 
+let lastKey = "";
+
 async function refresh() {
+  if (document.hidden) return;
   try { bin = await widget.recycleBin.query(); } catch (e) { widget.log(`recyclebin: ${e.message}`); }
+  const key = bin ? `${bin.items}:${bin.size}:${!!armed}:${busy}` : "null";
+  if (key === lastKey) return;
+  lastKey = key;
   render();
 }
 
@@ -55,6 +61,7 @@ $("empty").onclick = async () => {
 $("open").textContent = t({ "zh-TW": "打開", "zh-CN": "打开", en: "Open" });
 $("open").onclick = () => widget.recycleBin.open().catch(() => {});
 
-widget.appearance.onChange(render);
+widget.appearance.onChange(() => { lastKey = ""; render(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh();
 setInterval(refresh, 10e3);

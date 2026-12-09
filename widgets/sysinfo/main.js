@@ -40,23 +40,55 @@ function driveName() {
   return d.endsWith(":") ? d : d + ":";
 }
 
+const rowEls = [...$("rows").children].map((row, i) => ({
+  row,
+  v: row.querySelector(".v"),
+  bar: row.querySelector(".w-bar"),
+  fill: row.querySelector(".w-bar i"),
+  sub: row.querySelector(".sub"),
+  k: row.querySelector(".k"),
+  arc: $("rings").querySelectorAll(".arc")[i],
+  lastVal: null,
+  lastSub: null,
+}));
+let lastDiskLabel = "";
+const SPARK_N = 20;
+$("s-down").innerHTML = "<i></i>".repeat(SPARK_N);
+$("s-up").innerHTML = "<i></i>".repeat(SPARK_N);
+const sparkBars = {
+  down: [...$("s-down").children],
+  up: [...$("s-up").children],
+};
+
 function setRow(index, value, sub) {
-  const row = $("rows").children[index];
-  const hot = value != null && value >= HOT;
-  row.classList.toggle("hot", hot);
-  row.querySelector(".v").innerHTML = value == null ? "–" : `${Math.round(value)}<span class="pct">%</span>`;
-  row.querySelector(".w-bar").classList.toggle("is-warn", hot);
-  row.querySelector(".w-bar i").style.width = `${value ?? 0}%`;
-  row.querySelector(".sub").textContent = sub || "";
-  const arc = $("rings").querySelectorAll(".arc")[index];
-  const c = 2 * Math.PI * R[index];
-  arc.setAttribute("stroke-dasharray", `${(c * (value ?? 0)) / 100} ${c}`);
-  arc.classList.toggle("hot", hot);
+  const r = rowEls[index];
+  const rounded = value == null ? null : Math.round(value);
+  const nextSub = sub || "";
+  if (r.lastVal !== rounded) {
+    r.lastVal = rounded;
+    const hot = value != null && value >= HOT;
+    r.row.classList.toggle("hot", hot);
+    r.v.innerHTML = rounded == null ? "–" : `${rounded}<span class="pct">%</span>`;
+    r.bar.classList.toggle("is-warn", hot);
+    r.fill.style.width = `${value ?? 0}%`;
+    const c = 2 * Math.PI * R[index];
+    r.arc.setAttribute("stroke-dasharray", `${(c * (value ?? 0)) / 100} ${c}`);
+    r.arc.classList.toggle("hot", hot);
+  }
+  if (r.lastSub !== nextSub) {
+    r.lastSub = nextSub;
+    r.sub.textContent = nextSub;
+  }
 }
 
-function spark(id, list) {
+function spark(key, list) {
   const max = Math.max(1, ...list);
-  $(id).innerHTML = list.map((v) => `<i style="height:${Math.max(8, (v / max) * 100)}%"></i>`).join("");
+  const bars = sparkBars[key];
+  const offset = SPARK_N - list.length;
+  for (let i = 0; i < SPARK_N; i++) {
+    const idx = i - offset;
+    bars[i].style.height = idx < 0 ? "0%" : `${Math.max(8, (list[idx] / max) * 100)}%`;
+  }
 }
 
 function update(d) {
@@ -65,7 +97,8 @@ function update(d) {
   if (d.disk) {
     const name = driveName();
     const disk = d.disk.find((x) => x.name.toUpperCase() === name);
-    $("rows").children[2].querySelector(".k").textContent = t({ "zh-TW": `${name[0]} 槽`, "zh-CN": `${name[0]} 盘`, en: `Drive ${name}` });
+    const label = t({ "zh-TW": `${name[0]} 槽`, "zh-CN": `${name[0]} 盘`, en: `Drive ${name}` });
+    if (label !== lastDiskLabel) { lastDiskLabel = label; rowEls[2].k.textContent = label; }
     setRow(2, disk ? disk.usage : null, disk ? t({ "zh-TW": `剩 ${gb(disk.free)} GB`, "zh-CN": `剩余 ${gb(disk.free)} GB`, en: `${gb(disk.free)} GB free` }) : "");
   }
   if (d.network) {
@@ -73,10 +106,10 @@ function update(d) {
     $("up").textContent = speed(d.network.up);
     for (const k of ["down", "up"]) {
       history[k].push(d.network[k]);
-      if (history[k].length > 20) history[k].shift();
+      if (history[k].length > SPARK_N) history[k].shift();
     }
-    spark("s-down", history.down);
-    spark("s-up", history.up);
+    spark("down", history.down);
+    spark("up", history.up);
   }
 }
 
