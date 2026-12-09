@@ -14,7 +14,9 @@ Papka nomi bir necha qatorga sig‘ib, to‘liq ko‘rinadi. Tahrirlash rejimida
 
 Vidjetning pushti-binafsha neon chegarasi doim ko‘rinadi; **Neon harakati** belgisi aylanishni to‘xtatadi yoki yoqadi. Windows’da harakatni kamaytirish sozlamasi yoqilgan bo‘lsa, chegara harakatsiz turadi.
 
-Orqa fondagi haqiqiy Windows blur uchun boshqaruv markazida shu vidjetning **Ko‘rinish → Uslub → Muzli (Frosted)** turini tanlang. CSS shisha qatlami ham bor, lekin ish stoli rasmini xiralashtirish VidjetUZ’ning Windows acrylic rejimi orqali ishlaydi.
+Neon sekundiga 6 qadam bilan aylanadi: uzluksiz CSS animatsiya shaffof vidjet oynasini har ekran kadrida (240 Hz ekranda sekundiga 240 marta) qayta chizdirardi. Harakat o‘chirilsa, chegara rangli holda qotib turadi va deyarli resurs yemaydi.
+
+Orqa fondagi haqiqiy Windows blur uchun boshqaruv markazida shu vidjetning **Ko‘rinish → Uslub → Muzli (Frosted)** turini tanlang. Ish stoli rasmini xiralashtirish VidjetUZ’ning Windows acrylic rejimi orqali ishlaydi.
 
 Guruhni o‘chirish ikki marta bosib tasdiqlanadi. Bu amal asl papkalarni o‘chirmaydi. Ko‘proq guruhlarni bir vaqtda ko‘rish uchun vidjetni kattalashtiring.
 
