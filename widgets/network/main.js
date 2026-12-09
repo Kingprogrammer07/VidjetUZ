@@ -25,6 +25,7 @@ let pingTimer = 0, run = 0;
 /** One loop at a time: restarting (new settings) makes an older loop stop after its ping. */
 async function pingLoop() {
   clearTimeout(pingTimer);
+  if (document.hidden) return;
   const mine = ++run;
   let ms = null;
   try {
@@ -41,7 +42,7 @@ async function pingLoop() {
   // a failed ping may mean the adapter changed: look again
   if (ms == null) await readAdapters();
   render();
-  pingTimer = setTimeout(pingLoop, (Number(opts.interval) || 5) * 1000);
+  if (!document.hidden) pingTimer = setTimeout(pingLoop, (Number(opts.interval) || 5) * 1000);
 }
 
 function render() {
@@ -94,6 +95,10 @@ widget.appearance.onChange(render);
   render();
   readPublicIp().then(render);
   pingLoop();
-  setInterval(readAdapters, 30e3);
-  setInterval(() => opts.showPublic && readPublicIp().then(render), 10 * 60e3);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { readAdapters().then(render); pingLoop(); }
+    else clearTimeout(pingTimer);
+  });
+  setInterval(() => !document.hidden && readAdapters().then(render), 30e3);
+  setInterval(() => !document.hidden && opts.showPublic && readPublicIp().then(render), 10 * 60e3);
 })();
