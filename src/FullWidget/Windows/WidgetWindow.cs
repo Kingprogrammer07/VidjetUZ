@@ -49,8 +49,14 @@ sealed class WidgetWindow : NativeWindow
 
     string Origin => "https://" + Manifest.HostName;
     double Scale => dpi / 96.0;
-    bool DesktopLayer => Cfg.Layer is not ("top" or "normal");
+    internal bool DesktopLayer => Cfg.Layer is not ("top" or "normal");
     int MarginPx => (int)Math.Round(marginDip * Scale);
+
+    // Shared in-memory cache for static SDK & built-in widget files (disabled in DeveloperMode).
+    static readonly Dictionary<string, byte[]> StaticAssetCache = new(StringComparer.OrdinalIgnoreCase);
+    const int MaxCachedAssetBytes = 512 * 1024;
+
+    public static void ClearAssetCache() => StaticAssetCache.Clear();
 
     // ───────────────────────── creation & teardown ─────────────────────────
 
@@ -77,6 +83,7 @@ sealed class WidgetWindow : NativeWindow
         userHidden = app.Config.Data.HideAll;
         hidden = HideNow;
         if (!hidden) ShowNoActivate();
+        app.UpdateMarginWatch();
         _ = InitWebAsync();
     }
 
@@ -94,6 +101,7 @@ sealed class WidgetWindow : NativeWindow
         controller = null;
         Web = null;
         if (Handle != IntPtr.Zero) DestroyHandle();
+        app.UpdateMarginWatch();
     }
 
     async Task InitWebAsync()
@@ -304,6 +312,7 @@ sealed class WidgetWindow : NativeWindow
             ApplyOuterRect(); // card stays where it is; only the margin around it changes
             ApplyClickThrough();
         }
+        app.UpdateMarginWatch();
         Send("appearance", AppearancePayload());
     }
 
@@ -468,7 +477,7 @@ sealed class WidgetWindow : NativeWindow
         }
     }
 
-    bool userHidden, paused;
+    bool userHidden, paused, sessionLocked;
 
     /// "Hide all widgets".
     public void SetHidden(bool hide)
@@ -485,12 +494,20 @@ sealed class WidgetWindow : NativeWindow
         ApplyVisibility();
     }
 
+    /// Windows session locked (Win+L / disconnect): hide and suspend until unlocked.
+    public void SetSessionLocked(bool locked)
+    {
+        if (sessionLocked == locked) return;
+        sessionLocked = locked;
+        ApplyVisibility();
+    }
+
     /// Hidden for any reason: such widgets get no system updates.
     public bool IsHidden => hidden;
 
-    /// Hidden by "hide all", a full-screen app, or a missing monitor (except in arrange mode);
+    /// Hidden by "hide all", a full-screen app, session lock, or a missing monitor (except in arrange mode);
     /// called up with a shortcut, it shows anyway.
-    bool HideNow => (userHidden || paused || (Away != null && !app.EditMode)) && !peeking;
+    bool HideNow => (userHidden || paused || sessionLocked || (Away != null && !app.EditMode)) && !peeking;
 
     /// After something that decides whether it shows has changed (e.g. arrange mode).
     public void RefreshVisibility() => ApplyVisibility();
@@ -505,14 +522,26 @@ sealed class WidgetWindow : NativeWindow
         {
             ShowWindow(Handle, SW_HIDE);
             if (controller != null) controller.IsVisible = false;
-            _ = Web?.TrySuspendAsync();
+            if (Web != null)
+            {
+                Web.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+                _ = Web.TrySuspendAsync();
+            }
         }
         else
         {
-            if (Web?.IsSuspended == true) Web.Resume();
+            if (Web != null)
+            {
+                if (Web.IsSuspended) Web.Resume();
+                Web.MemoryUsageTargetLevel = app.Config.Data.LowResourceMode
+                    ? CoreWebView2MemoryUsageTargetLevel.Low
+                    : CoreWebView2MemoryUsageTargetLevel.Normal;
+            }
             if (controller != null) controller.IsVisible = true;
             ShowNoActivate();
         }
+        app.UpdateMarginWatch();
+        app.Monitor.OnVisibilityChanged();
     }
 
     public void Reload()
@@ -726,16 +755,30 @@ sealed class WidgetWindow : NativeWindow
                 return;
             }
 
-            byte[] bytes = File.ReadAllBytes(file);
-            if (!sdk && file.Equals(Path.GetFullPath(Path.Combine(Manifest.Dir, Manifest.Entry)), StringComparison.OrdinalIgnoreCase))
+            bool dev = app.Config.Data.DeveloperMode;
+            bool isEntry = !sdk && file.Equals(Path.GetFullPath(Path.Combine(Manifest.Dir, Manifest.Entry)), StringComparison.OrdinalIgnoreCase);
+            byte[] bytes;
+            if (!dev && !isEntry && StaticAssetCache.TryGetValue(file, out var cached))
+            {
+                bytes = cached;
+            }
+            else
+            {
+                bytes = File.ReadAllBytes(file);
+                if (!dev && !isEntry && bytes.Length <= MaxCachedAssetBytes)
+                    StaticAssetCache[file] = bytes;
+            }
+            if (isEntry)
                 bytes = Encoding.UTF8.GetBytes(InjectHost(DecodeUtf8(bytes)));
 
             string mime = Mime.For(file);
+            // no-cache: the browser's disk cache outlives updates (a .fwz or app update would
+            // keep serving old scripts); the in-memory cache above is cleared on every rescan.
             string headers = $"Content-Type: {mime}\nCache-Control: no-cache";
             // Pages may only reach the network hosts the user allowed (images, scripts, fetch…).
             if (mime.StartsWith("text/html", StringComparison.Ordinal))
                 headers += "\nContent-Security-Policy: " + Permissions.ContentSecurityPolicy(Allowed);
-            e.Response = env.CreateWebResourceResponse(new MemoryStream(bytes), 200, "OK", headers);
+            e.Response = env.CreateWebResourceResponse(new MemoryStream(bytes, writable: false), 200, "OK", headers);
         }
         catch (Exception ex)
         {
@@ -819,12 +862,15 @@ sealed class WidgetWindow : NativeWindow
     {
         var a = AppearancePayload();
         string boot = JsonSerializer.Serialize(BootData(a), Json.Web);
+        string uzScript = Text.Locale.StartsWith("uz", StringComparison.OrdinalIgnoreCase)
+            ? "<script src=\"/__fw/uz.js\"></script>"
+            : "";
         string top =
             "<link rel=\"stylesheet\" href=\"/__fw/base.css\">" +
             $"<link id=\"__fw_theme_link\" rel=\"stylesheet\" href=\"{a.themeHref}\">" +
             $"<style id=\"__fw_theme\">{a.themeCss}</style>" +
             $"<script>window.__FW_BOOT__={boot};</script>" +
-            "<script src=\"/__fw/uz.js\"></script>" +
+            uzScript +
             "<script src=\"/__fw/widget-sdk.js\"></script>";
         string bottom = $"<style id=\"__fw_user\">{a.userCss}</style>";
 

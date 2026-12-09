@@ -15,15 +15,23 @@ namespace FullWidget.Shell;
 /// It runs once after start, and again after something big came and went (the control center
 /// or the guide closed, widgets added or removed). Not on a timer: what is in use would only be
 /// taken away and fetched back again.
-sealed class MemoryTrim(Func<CoreWebView2Environment?> env)
+sealed class MemoryTrim : IDisposable
 {
+    readonly Func<CoreWebView2Environment?> env;
     readonly System.Windows.Forms.Timer timer = new() { Interval = 30_000 };
-    bool hooked;
+    readonly System.Windows.Forms.Timer idleTimer = new() { Interval = 15 * 60_000 };
+
+    public MemoryTrim(Func<CoreWebView2Environment?> env)
+    {
+        this.env = env;
+        timer.Tick += (_, _) => { timer.Stop(); Now(); };
+        idleTimer.Tick += (_, _) => Now();
+        idleTimer.Start();
+    }
 
     /// Trims in 30 seconds, or 30 seconds after the last call if more follow.
     public void Soon()
     {
-        if (!hooked) { hooked = true; timer.Tick += (_, _) => { timer.Stop(); Now(); }; }
         timer.Stop();
         timer.Start();
     }
@@ -45,6 +53,12 @@ sealed class MemoryTrim(Func<CoreWebView2Environment?> env)
             CloseHandle(h);
         }
         Log.Info($"Memory: working sets of {done}/{ids.Count} processes handed back");
+    }
+
+    public void Dispose()
+    {
+        timer.Dispose();
+        idleTimer.Dispose();
     }
 
     const int PROCESS_SET_QUOTA = 0x0100, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;

@@ -57,9 +57,12 @@ sealed class ShowDesktop : IDisposable
         changed(now);
     }
 
+    [ThreadStatic] static StringBuilder? classBuf;
+
     static string ClassOf(IntPtr hwnd)
     {
-        var sb = new StringBuilder(64);
+        var sb = classBuf ??= new StringBuilder(64);
+        sb.Clear();
         Win32.GetClassName(hwnd, sb, sb.Capacity);
         return sb.ToString();
     }

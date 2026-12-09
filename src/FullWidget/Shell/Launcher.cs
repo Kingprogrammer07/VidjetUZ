@@ -87,7 +87,9 @@ static class Launcher
 
     // ── icons ──
 
+    const int MaxCachedIcons = 256;
     static readonly Dictionary<string, (DateTime stamp, string uri)> icons = new(StringComparer.OrdinalIgnoreCase);
+    static readonly Queue<string> iconOrder = new();
 
     [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx, cy; }
 
@@ -123,7 +125,16 @@ static class Launcher
             const int SIIGBF_BIGGERSIZEOK = 0x1, SIIGBF_ICONONLY = 0x4;
             if (factory.GetImage(new SIZE { cx = size, cy = size }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, out hbm) != 0) return null;
             var uri = ToPng(hbm);
-            if (uri != null) icons[key] = (stamp, uri);
+            if (uri != null)
+            {
+                if (!icons.ContainsKey(key))
+                {
+                    while (icons.Count >= MaxCachedIcons && iconOrder.TryDequeue(out var old))
+                        icons.Remove(old);
+                    iconOrder.Enqueue(key);
+                }
+                icons[key] = (stamp, uri);
+            }
             return uri;
         }
         catch (Exception ex) when (ex is COMException or InvalidCastException or ArgumentException) { return null; }

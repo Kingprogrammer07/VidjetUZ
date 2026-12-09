@@ -99,6 +99,13 @@ sealed class MenuPopup : Form
     {
         if (!ready) { pending = (build, at, fromTray); return; }
         if (Visible) HideMenu();
+        if (web.CoreWebView2 != null)
+        {
+            if (web.CoreWebView2.IsSuspended) web.CoreWebView2.Resume();
+            web.CoreWebView2.MemoryUsageTargetLevel = app.Config.Data.LowResourceMode
+                ? CoreWebView2MemoryUsageTargetLevel.Low
+                : CoreWebView2MemoryUsageTargetLevel.Normal;
+        }
         this.build = build;
         anchor = at;
         dpi = DpiAt(at.X, at.Y);
@@ -215,7 +222,22 @@ sealed class MenuPopup : Form
         if (!Visible) return;
         Hide();
         Send("reset", null);
+        if (web.CoreWebView2 != null)
+        {
+            web.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            _ = TrySuspendAsync(web.CoreWebView2);
+        }
         Closed?.Invoke();
+    }
+
+    /// Suspending is best effort: it throws if the controller still counts as visible.
+    static async Task TrySuspendAsync(CoreWebView2 core)
+    {
+        try { await core.TrySuspendAsync(); }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException)
+        {
+            Log.Warn($"Menu suspend skipped: {ex.Message}");
+        }
     }
 
     void Send(string ev, object? d)

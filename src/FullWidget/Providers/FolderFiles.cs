@@ -147,12 +147,13 @@ static class FolderFiles
             bmp.Save(ms, ImageFormat.Png);
             return (ms.ToArray(), "image/png");
         }
-        var jpeg = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
         using var ep = new EncoderParameters(1);
         ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 88L);
-        bmp.Save(ms, jpeg, ep);
+        bmp.Save(ms, JpegCodec, ep);
         return (ms.ToArray(), "image/jpeg");
     }
+
+    static readonly ImageCodecInfo JpegCodec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
 
     // ── Windows shell ──
 
