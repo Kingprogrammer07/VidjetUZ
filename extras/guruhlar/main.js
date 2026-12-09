@@ -10,6 +10,15 @@ let armedDelete = null;
 let dragging = null;
 let saveTimer = 0;
 let noticeTimer = 0;
+let renderTimer = 0;
+
+function scheduleRender() {
+  if (renderTimer) return;
+  renderTimer = setTimeout(() => {
+    renderTimer = 0;
+    requestAnimationFrame(render);
+  }, 40);
+}
 
 function newGroup() {
   return { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`, name: "Yangi guruh", collapsed: false, width: 100, height: 130, tileWidth: 112, iconSize: 42, items: [] };
@@ -57,7 +66,7 @@ async function loadInfo(path) {
     info.set(path, { exists: false, kind: "missing" });
     widget.log(`guruhlar: ${error.message}`);
   }
-  render();
+  scheduleRender();
 }
 
 function button(text, className, action, title = text) {
@@ -88,6 +97,8 @@ function renderItem(group, item, index) {
     const image = document.createElement("img");
     image.src = icon;
     image.alt = "";
+    image.loading = "lazy";
+    image.decoding = "async";
     image.draggable = false;
     tile.append(image);
   } else {
@@ -263,7 +274,7 @@ function render() {
   $("edit").setAttribute("aria-label", $("edit").title);
   $("toolbar").hidden = !editing;
   $("neon-motion").checked = data.neonMotion !== false;
-  document.body.classList.toggle("neon-paused", data.neonMotion === false);
+  updateNeon();
   $("no-groups").hidden = data.groups.length !== 0;
   const container = $("groups");
   const scroll = container.scrollTop;
@@ -316,7 +327,7 @@ $("edit").addEventListener("click", () => {
 });
 $("neon-motion").addEventListener("change", () => {
   data.neonMotion = $("neon-motion").checked;
-  document.body.classList.toggle("neon-paused", !data.neonMotion);
+  updateNeon();
   save();
 });
 
@@ -411,5 +422,32 @@ widget.storage.get("group").then((saved) => {
   widget.log(`guruhlar: ${error.message}`);
   notify("Guruh ma’lumotlarini o‘qib bo‘lmadi.");
 });
+
+// The neon turns in a few discrete steps a second, driven by a timer. A CSS animation (even
+// an opacity-only one) makes the transparent widget window recompose on every vsync — 240 times
+// a second on a 240 Hz screen — while each step here costs one frame.
+const NEON_STEPS_PER_SECOND = 6;
+const NEON_TURN_MS = 12000;
+const neonRing = document.querySelector(".neon-ring");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let neonTimer = 0;
+
+function stepNeon() {
+  neonRing.style.setProperty("--neon-angle", `${((performance.now() % NEON_TURN_MS) / NEON_TURN_MS) * 360}deg`);
+}
+
+function updateNeon() {
+  const run = data.neonMotion !== false && !document.hidden && !reducedMotion.matches;
+  if (run && !neonTimer) {
+    stepNeon();
+    neonTimer = setInterval(stepNeon, 1000 / NEON_STEPS_PER_SECOND);
+  } else if (!run && neonTimer) {
+    clearInterval(neonTimer);
+    neonTimer = 0;
+  }
+}
+
+document.addEventListener("visibilitychange", updateNeon);
+reducedMotion.addEventListener("change", updateNeon);
 
 render();
