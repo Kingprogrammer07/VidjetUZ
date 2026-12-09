@@ -32,6 +32,11 @@ sealed class SystemMonitor : IDisposable
 
     ulong lastIdle, lastTotal;
     Dictionary<string, (long rx, long tx)> lastNet = new();
+    Dictionary<string, (long rx, long tx)> nextNet = new();
+    readonly HashSet<(string mac, long rx, long tx)> sameNet = new();
+    readonly List<(WidgetWindow w, Sub s)> dueSubs = new();
+    readonly HashSet<string> dueTopics = new();
+    readonly Dictionary<string, object?> sendPart = new();
     long lastNetTick;
     object? disks;
     long disksNext;
@@ -58,24 +63,43 @@ sealed class SystemMonitor : IDisposable
         if (subs.Remove(w)) Retime();
     }
 
+    public void OnVisibilityChanged() => Retime();
+
     void Retime()
     {
-        if (subs.Count == 0) { timer.Stop(); return; }
-        timer.Interval = subs.Values.Min(s => s.Interval) < 1000 ? 250 : 500;
-        timer.Start();
+        int minInterval = int.MaxValue;
+        foreach (var (w, s) in subs)
+        {
+            if (!w.IsHidden && s.Interval < minInterval) minInterval = s.Interval;
+        }
+        if (minInterval == int.MaxValue) { timer.Stop(); return; }
+        timer.Interval = minInterval < 1000 ? 250 : 500;
+        if (!timer.Enabled) timer.Start();
     }
 
     void Tick()
     {
         long now = Environment.TickCount64;
-        // hidden widgets (hide all, full-screen pause) are skipped and cost nothing
-        var due = subs.Where(kv => now >= kv.Value.Next && !kv.Key.IsHidden).ToList();
-        if (due.Count == 0) return;
-        var snap = Sample(due.SelectMany(d => d.Value.Topics).ToHashSet());
-        foreach (var (w, s) in due)
+        dueSubs.Clear();
+        dueTopics.Clear();
+        // hidden widgets (hide all, full-screen pause, session lock) are skipped and cost nothing
+        foreach (var (w, s) in subs)
+        {
+            if (now >= s.Next && !w.IsHidden)
+            {
+                dueSubs.Add((w, s));
+                foreach (var t in s.Topics) dueTopics.Add(t);
+            }
+        }
+        if (dueSubs.Count == 0) return;
+        var snap = Sample(dueTopics);
+        foreach (var (w, s) in dueSubs)
         {
             s.Next = now + s.Interval;
-            w.Send("system", snap.Where(kv => s.Topics.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value));
+            sendPart.Clear();
+            foreach (var t in s.Topics)
+                if (snap.TryGetValue(t, out var val)) sendPart[t] = val;
+            w.Send("system", sendPart);
         }
     }
 
@@ -138,8 +162,8 @@ sealed class SystemMonitor : IDisposable
     (object info, double down, double up) SampleNetwork()
     {
         long dRx = 0, dTx = 0, rx = 0, tx = 0;
-        var seen = new Dictionary<string, (long rx, long tx)>();
-        var same = new HashSet<(string mac, long rx, long tx)>();
+        nextNet.Clear();
+        sameNet.Clear();
         try
         {
             foreach (var n in NetworkInterface.GetAllNetworkInterfaces())
@@ -147,8 +171,8 @@ sealed class SystemMonitor : IDisposable
                 if (n.OperationalStatus != OperationalStatus.Up || SystemInfo.IsFilter(n) || SystemInfo.IsVirtual(n)) continue;
                 var s = n.GetIPStatistics();
                 // last line of defence against one adapter seen twice: same hardware address, same counts
-                if (s.BytesReceived > 0 && !same.Add((n.GetPhysicalAddress().ToString(), s.BytesReceived, s.BytesSent))) continue;
-                seen[n.Id] = (s.BytesReceived, s.BytesSent);
+                if (s.BytesReceived > 0 && !sameNet.Add((n.GetPhysicalAddress().ToString(), s.BytesReceived, s.BytesSent))) continue;
+                nextNet[n.Id] = (s.BytesReceived, s.BytesSent);
                 rx += s.BytesReceived;
                 tx += s.BytesSent;
                 if (lastNet.TryGetValue(n.Id, out var was))
@@ -164,7 +188,8 @@ sealed class SystemMonitor : IDisposable
         double secs = (now - lastNetTick) / 1000.0;
         bool first = lastNetTick == 0 || secs <= 0;
         double down = first ? 0 : Math.Round(dRx / secs), up = first ? 0 : Math.Round(dTx / secs);
-        lastNet = seen; lastNetTick = now;
+        (lastNet, nextNet) = (nextNet, lastNet);
+        lastNetTick = now;
         return (new { down, up, totalDown = rx, totalUp = tx }, down, up);
     }
 

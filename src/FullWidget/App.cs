@@ -64,24 +64,37 @@ sealed class App : ApplicationContext
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         displaySettle.Tick += (_, _) => { displaySettle.Stop(); PlaceAll(); };
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
         marginWatch.Tick += (_, _) => WatchMargins();
-        marginWatch.Start();
         showDesktop = new Shell.ShowDesktop(shown =>
         {
             Log.Info(shown ? "Show desktop: widgets on top" : "Show desktop over: widgets back above the desktop");
             foreach (var w in windows.Values) w.SettleDesktopLayer();
         });
-        fullscreenWatch.Tick += (_, _) => { WatchFullscreen(); showDesktop.Check(); };
+        fullscreenWatch.Tick += (_, _) =>
+        {
+            if (sessionLocked || Config.Data.HideAll) return;
+            WatchFullscreen();
+            if (windows.Values.Any(w => w.DesktopLayer && !w.IsHidden)) showDesktop.Check();
+        };
         fullscreenWatch.Start();
         _ = StartAsync(startupCommand);
     }
 
     // The invisible shadow margin around a card must not swallow clicks meant for what's behind.
-    // Checked only when the mouse has moved, which costs next to nothing.
-    readonly System.Windows.Forms.Timer marginWatch = new() { Interval = 30 };
+    // Runs only while at least one visible widget actually has a shadow margin.
+    readonly System.Windows.Forms.Timer marginWatch = new() { Interval = 45 };
     /// Places widgets again once monitors have settled after a change.
     readonly System.Windows.Forms.Timer displaySettle = new() { Interval = 2000 };
     Point lastCursor = new(int.MinValue, int.MinValue);
+    bool sessionLocked;
+
+    public void UpdateMarginWatch()
+    {
+        bool need = !exiting && !sessionLocked && windows.Values.Any(w => w.HasMargin);
+        if (need && !marginWatch.Enabled) marginWatch.Start();
+        else if (!need && marginWatch.Enabled) marginWatch.Stop();
+    }
 
     void WatchMargins()
     {
@@ -118,6 +131,8 @@ sealed class App : ApplicationContext
 
     static Point Center(Rectangle r) => new(r.X + r.Width / 2, r.Y + r.Height / 2);
 
+    static readonly System.Text.StringBuilder ClsBuf = new(64);
+
     /// The monitor covered by the foreground window, if that window is another app's full-screen one.
     static Rectangle? FullscreenMonitor()
     {
@@ -129,9 +144,9 @@ sealed class App : ApplicationContext
         if (Win32.IsZoomed(fg) || (Win32.GetWindowLongPtr(fg, -16).ToInt64() & WS_CAPTION) == WS_CAPTION) return null;
         Win32.GetWindowThreadProcessId(fg, out uint pid);
         if (pid == Environment.ProcessId) return null;
-        var cls = new System.Text.StringBuilder(64);
-        Win32.GetClassName(fg, cls, 64);
-        if (ShellClasses.Contains(cls.ToString())) return null; // the desktop itself covers the screen too
+        ClsBuf.Clear();
+        Win32.GetClassName(fg, ClsBuf, ClsBuf.Capacity);
+        if (ShellClasses.Contains(ClsBuf.ToString())) return null; // the desktop itself covers the screen too
         if (!Win32.GetWindowRect(fg, out var wr)) return null;
         var rect = Rectangle.FromLTRB(wr.Left, wr.Top, wr.Right, wr.Bottom);
         var screen = Screen.FromHandle(fg).Bounds;
@@ -180,7 +195,14 @@ sealed class App : ApplicationContext
             // One environment for all widgets. --process-per-site lets every widget share one
             // renderer process, since they all live under *.widgets.local.
             LowResourceActive = Config.Data.LowResourceMode;
-            var args = "--process-per-site" + (LowResourceActive ? " --disable-gpu" : "");
+            var args = "--process-per-site" +
+                " --disable-background-networking" +
+                " --disable-component-update" +
+                " --disable-domain-reliability" +
+                " --disable-sync" +
+                " --no-pings" +
+                " --disable-features=msWebOOUI,msPdfOOUI,Translate,AutofillServerCommunication" +
+                (LowResourceActive ? " --disable-gpu" : "");
             Env = await CoreWebView2Environment.CreateAsync(null, Paths.WebViewDataDir, new CoreWebView2EnvironmentOptions(args));
             Env.BrowserProcessExited += (_, e) =>
             {
@@ -404,7 +426,7 @@ sealed class App : ApplicationContext
     // let go after three idle minutes: kept around, it costs a renderer process (~18 MB) for
     // something used now and then. Made fresh it opens in about 0.3 s instead of 0.04 s.
     MenuPopup? menu;
-    readonly System.Windows.Forms.Timer menuIdle = new() { Interval = 180_000 };
+    readonly System.Windows.Forms.Timer menuIdle = new() { Interval = 90_000 };
 
     public void ShowMenu(Func<List<PopItem>> build, Point at, bool fromTray)
     {
@@ -611,6 +633,7 @@ sealed class App : ApplicationContext
 
     public void RescanWidgets()
     {
+        WidgetWindow.ClearAssetCache();
         Catalog.Scan();
         foreach (var w in windows.Values.ToList())
         {
@@ -666,6 +689,7 @@ sealed class App : ApplicationContext
     /// widget folder) re-reads the catalog first.
     void OnFilesChanged(IReadOnlyCollection<string> paths)
     {
+        WidgetWindow.ClearAssetCache();
         var sdk = Path.GetFullPath(Paths.SdkDir) + Path.DirectorySeparatorChar;
         bool sdkChanged = false, rescan = false;
         var manifests = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -948,6 +972,35 @@ sealed class App : ApplicationContext
         });
     }
 
+    void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        bool? locked = e.Reason switch
+        {
+            SessionSwitchReason.SessionLock or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect => true,
+            SessionSwitchReason.SessionUnlock or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect => false,
+            _ => null,
+        };
+        if (locked is not bool next) return;
+        Post(() =>
+        {
+            if (exiting || sessionLocked == next) return;
+            sessionLocked = next;
+            Log.Info(next ? "Session locked; pausing widgets" : "Session unlocked; resuming widgets");
+            foreach (var w in windows.Values) w.SetSessionLocked(next);
+            UpdateMarginWatch();
+            Monitor.OnVisibilityChanged();
+            if (next)
+            {
+                fullscreenWatch.Stop();
+                Trim.Now();
+            }
+            else
+            {
+                fullscreenWatch.Start();
+            }
+        });
+    }
+
     // ───────────────────────── command line ─────────────────────────
 
     WidgetWindow? FindWindow(string idOrWidget) =>
@@ -1064,6 +1117,7 @@ sealed class App : ApplicationContext
         menu?.Dispose();
         SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
         Config.SaveNow();
         Storage.Flush();
         foreach (var w in windows.Values.ToList()) w.Close();
@@ -1082,6 +1136,11 @@ sealed class App : ApplicationContext
     {
         if (disposing)
         {
+            Trim.Dispose();
+            marginWatch.Dispose();
+            fullscreenWatch.Dispose();
+            displaySettle.Dispose();
+            menuIdle.Dispose();
             Monitor.Dispose();
             Storage.Dispose();
             Config.Dispose();
